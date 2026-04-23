@@ -6,6 +6,7 @@ import { google } from 'googleapis';
 import jwt from 'jsonwebtoken';
 import { SupabaseService } from './services/supabase.service.js';
 import { AgentOrchestrator } from './agents/orchestrator.js';
+import { ConversationService } from './services/conversation.service.js';
 import { authMiddleware } from './middleware/auth.middleware.js';
 
 const app = new Hono();
@@ -59,6 +60,7 @@ app.get('/auth/google', (c) => {
 });
 
 // OAuth callback
+// OAuth callback
 app.get('/auth/callback', async (c) => {
   const code = c.req.query('code');
 
@@ -67,6 +69,8 @@ app.get('/auth/callback', async (c) => {
   }
 
   try {
+    console.log('OAuth callback received');
+    
     // Exchange code for tokens
     const { tokens } = await oauth2Client.getToken(code);
     oauth2Client.setCredentials(tokens);
@@ -78,9 +82,20 @@ app.get('/auth/callback', async (c) => {
     const email = userInfo.data.email!;
     const name = userInfo.data.name || '';
 
-    // Calculate token expiry
-    const expiryDate = new Date();
-    expiryDate.setSeconds(expiryDate.getSeconds() + (tokens.expiry_date || 3600));
+    console.log('User authenticated:', email);
+
+    // Calculate token expiry - FIXED
+    let expiryDate: Date;
+    if (tokens.expiry_date) {
+      // tokens.expiry_date is already a timestamp in milliseconds
+      expiryDate = new Date(tokens.expiry_date);
+    } else {
+      // Default to 1 hour from now if not provided
+      expiryDate = new Date();
+      expiryDate.setHours(expiryDate.getHours() + 1);
+    }
+
+    console.log('Token expires at:', expiryDate.toISOString());
 
     // Check if user exists
     let user = await supabaseService.getUserByEmail(email);
@@ -95,6 +110,7 @@ app.get('/auth/callback', async (c) => {
         gmailRefreshToken: tokens.refresh_token!,
         tokenExpiry: expiryDate,
       });
+      console.log('New user created:', user.id);
     } else {
       // Update existing user's tokens
       await supabaseService.updateUserTokens(
@@ -103,6 +119,7 @@ app.get('/auth/callback', async (c) => {
         tokens.refresh_token!,
         expiryDate
       );
+      console.log('User tokens updated:', user.id);
     }
 
     // Generate JWT
@@ -116,6 +133,7 @@ app.get('/auth/callback', async (c) => {
     const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:5173';
     const redirectUrl = `${frontendUrl}/chat?token=${jwtToken}&email=${encodeURIComponent(email)}&id=${user.id}&name=${encodeURIComponent(name)}`;
 
+    console.log('Authentication successful, redirecting to frontend');
     return c.redirect(redirectUrl);
   } catch (error: any) {
     console.error('OAuth callback error:', error);
@@ -136,11 +154,45 @@ app.post('/api/agent/chat', authMiddleware, async (c) => {
     const userId = c.get('userId');
     const userEmail = c.get('userEmail');
 
+    console.log('Chat request from user:', { userId, userEmail });
+
     // Get user's Gmail tokens
-    const user = await supabaseService.getUserById(userId);
+    let user;
+    try {
+      user = await supabaseService.getUserById(userId);
+      console.log('User found:', user.email);
+    } catch (error: any) {
+      console.error('Failed to get user from database:', error.message);
+      console.error('User ID from JWT:', userId);
+      
+      // Check if user exists by email instead
+      try {
+        console.log('Trying to find user by email:', userEmail);
+        user = await supabaseService.getUserByEmail(userEmail);
+        
+        if (!user) {
+          return c.json({ 
+            error: 'User not found. Please logout and login again.',
+            details: 'Your session may have expired or been deleted.'
+          }, 404);
+        }
+        
+        console.log('User found by email:', user.id);
+      } catch (emailError: any) {
+        console.error('Also failed to find user by email:', emailError.message);
+        return c.json({ 
+          error: 'User not found. Please logout and login again.',
+          details: 'Database error: User does not exist.'
+        }, 404);
+      }
+    }
 
     if (!user.gmail_access_token) {
-      return c.json({ error: 'Gmail not connected' }, 403);
+      console.error('User has no Gmail token');
+      return c.json({ 
+        error: 'Gmail not connected. Please logout and login again.',
+        details: 'No access token found for this user.'
+      }, 403);
     }
 
     // Create agent context
@@ -151,24 +203,73 @@ app.post('/api/agent/chat', authMiddleware, async (c) => {
       refreshToken: user.gmail_refresh_token,
     };
 
+    console.log('Processing message with orchestrator...');
+
     // Process message with orchestrator
     const result = await orchestrator.processMessage(message, agentContext);
+
+    console.log('Message processed successfully');
 
     return c.json(result);
   } catch (error: any) {
     console.error('Chat endpoint error:', error);
-    return c.json({ error: 'Internal server error', details: error.message }, 500);
+    return c.json({ 
+      error: 'Internal server error', 
+      details: error.message 
+    }, 500);
   }
 });
+
+// Get conversation history (protected)
+app.get('/api/conversations', authMiddleware, async (c) => {
+  try {
+    const userId = c.get('userId');
+    const conversationService = new ConversationService();
+    
+    const conversations = await conversationService.getConversationHistory(userId);
+    
+    return c.json({
+      success: true,
+      conversations,
+    });
+  } catch (error: any) {
+    console.error('Get conversations error:', error);
+    return c.json({ error: 'Failed to get conversations' }, 500);
+  }
+});
+
+// Get specific conversation messages (protected)
+app.get('/api/conversations/:id/messages', authMiddleware, async (c) => {
+  try {
+    const conversationId = c.req.param('id');
+    const conversationService = new ConversationService();
+    
+    const messages = await conversationService.getConversationMessages(conversationId);
+    
+    return c.json({
+      success: true,
+      messages,
+    });
+  } catch (error: any) {
+    console.error('Get messages error:', error);
+    return c.json({ error: 'Failed to get messages' }, 500);
+  }
+});
+
 
 // Start server
 const port = parseInt(process.env.PORT || '3141');
 
-console.log(`🚀 Server starting on http://localhost:${port}`);
-console.log(`📧 OAuth callback: ${process.env.GMAIL_REDIRECT_URI}`);
-console.log(`🌐 Frontend URL: ${process.env.FRONTEND_URL}`);
+console.log(`Server starting on http://localhost:${port}`);
+console.log(`OAuth callback: ${process.env.GMAIL_REDIRECT_URI}`);
+console.log(`Frontend URL: ${process.env.FRONTEND_URL}`);
 
-export default {
-  port,
+// For Hono with Node.js
+import { serve } from '@hono/node-server';
+
+serve({
   fetch: app.fetch,
-};
+  port,
+}, (info) => {
+  console.log(`Server is running on http://localhost:${info.port}`);
+});

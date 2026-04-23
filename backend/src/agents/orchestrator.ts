@@ -1,31 +1,29 @@
 import { AgentContext, Email } from '../types/index.js';
-import { createManagerAgent } from './manager.agent.js';
 import { createFinderAgent } from './finder.agent.js';
 import { createSummarizerAgent } from './summarizer.agent.js';
 import { createComposerAgent } from './composer.agent.js';
+import { ConversationService } from '../services/conversation.service.js';
 
 export class AgentOrchestrator {
-  private managerAgent: ReturnType<typeof createManagerAgent>;
+  private conversationService: ConversationService;
+  private currentConversationId: string | null = null;
 
   constructor() {
-    this.managerAgent = createManagerAgent();
+    this.conversationService = new ConversationService();
   }
 
   async processMessage(userMessage: string, context: AgentContext) {
     try {
-      // Step 1: Manager analyzes the request
-      const managerResponse = await this.managerAgent.generateText({
-        prompt: userMessage,
+      // Save to database in background (non-blocking)
+      this.saveMessageToDatabase(context.userId, userMessage).catch(err => {
+        console.error('⚠️ Failed to save to database (non-critical):', err.message);
       });
 
-      const managerPlan = managerResponse.text;
-      console.log('Manager Plan:', managerPlan);
-
-      // Step 2: Classify intent
-      const intent = this.classifyIntent(userMessage, managerPlan);
+      // Direct intent classification
+      const intent = this.classifyIntent(userMessage);
       console.log('Classified Intent:', intent);
 
-      // Step 3: Route to appropriate specialist(s)
+      // Route to appropriate specialist
       let finalResponse: string;
       let agentUsed: string;
       let data: any = null;
@@ -50,9 +48,14 @@ export class AgentOrchestrator {
           break;
 
         default:
-          finalResponse = managerPlan;
-          agentUsed = 'Manager';
+          finalResponse = "I can help you with:\n\n• Finding emails: 'find emails from...'\n• Summarizing: 'summarize emails about...'\n• Composing: 'write an email to...'\n\nWhat would you like to do?";
+          agentUsed = 'System';
       }
+
+      // Save agent response in background (non-blocking)
+      this.saveAgentResponseToDatabase(finalResponse, agentUsed, { intent, data }).catch(err => {
+        console.error('⚠️ Failed to save agent response (non-critical):', err.message);
+      });
 
       return {
         success: true,
@@ -63,7 +66,7 @@ export class AgentOrchestrator {
         },
       };
     } catch (error: any) {
-      console.error('Orchestrator error:', error);
+      console.error('❌ Orchestrator error:', error);
       return {
         success: false,
         error: error.message,
@@ -71,10 +74,50 @@ export class AgentOrchestrator {
     }
   }
 
+  // Background database saving methods (non-blocking)
+  private async saveMessageToDatabase(userId: string, message: string) {
+    try {
+      if (!this.currentConversationId) {
+        const conversation = await this.conversationService.createConversation(userId, message);
+        this.currentConversationId = conversation.id;
+        console.log('💾 Conversation created:', conversation.id);
+      }
+
+      await this.conversationService.addUserMessage(this.currentConversationId, message);
+      console.log('💾 User message saved');
+    } catch (error: any) {
+      console.error('Database save error:', error.message);
+      throw error;
+    }
+  }
+
+  private async saveAgentResponseToDatabase(content: string, agentName: string, metadata: any) {
+    try {
+      if (this.currentConversationId) {
+        await this.conversationService.addAgentMessage(
+          this.currentConversationId,
+          content,
+          agentName,
+          metadata
+        );
+        console.log('💾 Agent response saved');
+      }
+    } catch (error: any) {
+      console.error('Database save error:', error.message);
+      throw error;
+    }
+  }
+
   private async handleFind(userMessage: string, context: AgentContext): Promise<string> {
+    console.log('🔍 Calling Finder agent...');
     const finderAgent = createFinderAgent(context);
     const result = await finderAgent.generateText({
-      prompt: userMessage,
+      messages: [
+        {
+          role: 'user',
+          content: userMessage,
+        }
+      ],
     });
     return result.text;
   }
@@ -83,13 +126,18 @@ export class AgentOrchestrator {
     userMessage: string,
     context: AgentContext
   ): Promise<{ response: string; data: Email[] }> {
-    // Step 1: Use Finder to get emails
+    console.log('📝 Handling summarize request...');
+    
     const finderAgent = createFinderAgent(context);
     const finderResult = await finderAgent.generateText({
-      prompt: userMessage,
+      messages: [
+        {
+          role: 'user',
+          content: userMessage,
+        }
+      ],
     });
 
-    // Extract emails from the finder's tool calls
     const emails = this.extractEmailsFromResponse(finderResult);
 
     if (!emails || emails.length === 0) {
@@ -99,7 +147,6 @@ export class AgentOrchestrator {
       };
     }
 
-    // Step 2: Use Summarizer to summarize
     const summarizerAgent = createSummarizerAgent();
     
     const emailsText = emails
@@ -109,7 +156,12 @@ export class AgentOrchestrator {
       .join('\n\n');
 
     const summaryResult = await summarizerAgent.generateText({
-      prompt: `Please summarize these ${emails.length} emails:\n\n${emailsText}`,
+      messages: [
+        {
+          role: 'user',
+          content: `Please summarize these ${emails.length} emails:\n\n${emailsText}`,
+        }
+      ],
     });
 
     return {
@@ -119,15 +171,20 @@ export class AgentOrchestrator {
   }
 
   private async handleCompose(userMessage: string, context: AgentContext): Promise<string> {
+    console.log('✍️ Calling Composer agent...');
     const composerAgent = createComposerAgent(context);
     const result = await composerAgent.generateText({
-      prompt: userMessage,
+      messages: [
+        {
+          role: 'user',
+          content: userMessage,
+        }
+      ],
     });
     return result.text;
   }
 
   private extractEmailsFromResponse(result: any): Email[] {
-    // Extract emails from tool call results
     const emails: Email[] = [];
 
     if (result.toolCalls && result.toolCalls.length > 0) {
@@ -141,9 +198,8 @@ export class AgentOrchestrator {
     return emails;
   }
 
-  private classifyIntent(userMessage: string, managerPlan: string): string {
+  private classifyIntent(userMessage: string): string {
     const message = userMessage.toLowerCase();
-    const plan = managerPlan.toLowerCase();
 
     // SUMMARIZE
     if (
@@ -151,7 +207,7 @@ export class AgentOrchestrator {
       message.includes('summary') ||
       message.includes('what did') ||
       message.includes('tell me about') ||
-      plan.includes('summarize')
+      message.includes('digest')
     ) {
       return 'SUMMARIZE';
     }
@@ -161,8 +217,7 @@ export class AgentOrchestrator {
       message.includes('compose') ||
       message.includes('write') ||
       message.includes('draft') ||
-      message.includes('create email') ||
-      plan.includes('compose')
+      message.includes('create email')
     ) {
       return 'COMPOSE';
     }
@@ -182,11 +237,16 @@ export class AgentOrchestrator {
       message.includes('search') ||
       message.includes('look for') ||
       message.includes('show me') ||
-      plan.includes('search')
+      message.includes('get') ||
+      message.includes('unread')
     ) {
       return 'FIND';
     }
 
     return 'OTHER';
+  }
+
+  resetConversation() {
+    this.currentConversationId = null;
   }
 }

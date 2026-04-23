@@ -8,7 +8,7 @@ export const createFinderAgent = (context: AgentContext) => {
   return new Agent({
     name: 'Finder',
     model: groq('llama-3.3-70b-versatile'),
-    system: `You are an email search specialist. Your ONLY job is to find and retrieve emails.
+    instructions: `You are an email search specialist. Your ONLY job is to find and retrieve emails.
 
 When given a search request:
 1. Convert natural language to Gmail search syntax

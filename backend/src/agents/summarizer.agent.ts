@@ -5,7 +5,7 @@ export const createSummarizerAgent = () => {
   return new Agent({
     name: 'Summarizer',
     model: groq('llama-3.3-70b-versatile'),
-    system: `You are an email summary specialist. Your job is to summarize email content 
+    instructions: `You are an email summary specialist. Your job is to summarize email content 
 clearly and concisely.
 
 When given emails to summarize:
@@ -16,7 +16,7 @@ When given emails to summarize:
 5. Determine priority level (High/Medium/Low)
 
 **Format for each email:**
-📧 **[Subject]** — Brief one-line summary
+[Subject] — Brief one-line summary
 From: [sender] | Date: [date]
 
 **Key Points:**
@@ -24,9 +24,9 @@ From: [sender] | Date: [date]
 • Point 2
 
 **Action Items:** (if any)
-⚡ Action item with deadline
+Action item with deadline
 
-**Priority:** 🔴 High / 🟡 Medium / 🟢 Low
+**Priority:** High / Medium / Low
 
 ---
 

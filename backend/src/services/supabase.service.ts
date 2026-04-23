@@ -2,13 +2,25 @@ import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import { User, Conversation, Message } from '../types/index.js';
 
 export class SupabaseService {
-  private client: SupabaseClient;
+  public client: SupabaseClient;
 
   constructor() {
     const supabaseUrl = process.env.SUPABASE_URL!;
     const supabaseKey = process.env.SUPABASE_SERVICE_KEY!;
     
-    this.client = createClient(supabaseUrl, supabaseKey);
+    this.client = createClient(supabaseUrl, supabaseKey, {
+      auth: {
+        persistSession: false,
+      },
+      db: {
+        schema: 'public',
+      },
+      global: {
+        headers: {
+          'x-application-name': 'email-agent',
+        },
+      },
+    });
   }
 
   // ========== USER OPERATIONS ==========
@@ -43,7 +55,7 @@ export class SupabaseService {
       .from('users')
       .select('*')
       .eq('email', email)
-      .single();
+      .maybeSingle();
 
     if (error && error.code !== 'PGRST116') {
       throw new Error(`Failed to get user: ${error.message}`);
@@ -53,14 +65,28 @@ export class SupabaseService {
   }
 
   async getUserById(id: string): Promise<User> {
-    const { data, error } = await this.client
-      .from('users')
-      .select('*')
-      .eq('id', id)
-      .single();
+    try {
+      const { data, error } = await this.client
+        .from('users')
+        .select('*')
+        .eq('id', id)
+        .maybeSingle();
 
-    if (error) throw new Error(`Failed to get user: ${error.message}`);
-    return data as User;
+      if (error) {
+        console.error('Supabase error getting user:', error);
+        throw new Error(`Failed to get user: ${error.message}`);
+      }
+
+      if (!data) {
+        console.error('No user found with ID:', id);
+        throw new Error(`User not found with ID: ${id}`);
+      }
+
+      return data as User;
+    } catch (error: any) {
+      console.error('getUserById error:', error);
+      throw error;
+    }
   }
 
   async updateUserTokens(
@@ -99,28 +125,47 @@ export class SupabaseService {
     userId: string;
     title: string;
   }): Promise<Conversation> {
-    const { data: conversation, error } = await this.client
-      .from('conversations')
-      .insert({
-        user_id: data.userId,
-        title: data.title,
-      })
-      .select()
-      .single();
+    try {
+      const { data: conversation, error } = await this.client
+        .from('conversations')
+        .insert({
+          user_id: data.userId,
+          title: data.title,
+        })
+        .select()
+        .single();
 
-    if (error) throw new Error(`Failed to save conversation: ${error.message}`);
-    return conversation as Conversation;
+      if (error) {
+        console.error('Supabase saveConversation error:', error);
+        throw new Error(`Failed to save conversation: ${error.message}`);
+      }
+      
+      return conversation as Conversation;
+    } catch (error: any) {
+      console.error('saveConversation error:', error);
+      throw error;
+    }
   }
 
   async getConversations(userId: string): Promise<Conversation[]> {
-    const { data, error } = await this.client
-      .from('conversations')
-      .select('*')
-      .eq('user_id', userId)
-      .order('created_at', { ascending: false });
+    try {
+      const { data, error } = await this.client
+        .from('conversations')
+        .select('*')
+        .eq('user_id', userId)
+        .order('created_at', { ascending: false })
+        .limit(50); // Limit to 50 most recent
 
-    if (error) throw new Error(`Failed to get conversations: ${error.message}`);
-    return data as Conversation[];
+      if (error) {
+        console.error('Supabase getConversations error:', error);
+        return []; // Return empty array instead of throwing
+      }
+      
+      return (data as Conversation[]) || [];
+    } catch (error: any) {
+      console.error('getConversations error:', error);
+      return [];
+    }
   }
 
   async addMessage(
@@ -132,30 +177,49 @@ export class SupabaseService {
       metadata?: any;
     }
   ): Promise<Message> {
-    const { data, error } = await this.client
-      .from('messages')
-      .insert({
-        conversation_id: conversationId,
-        role: message.role,
-        agent_name: message.agentName,
-        content: message.content,
-        metadata: message.metadata,
-      })
-      .select()
-      .single();
+    try {
+      const { data, error } = await this.client
+        .from('messages')
+        .insert({
+          conversation_id: conversationId,
+          role: message.role,
+          agent_name: message.agentName,
+          content: message.content,
+          metadata: message.metadata,
+        })
+        .select()
+        .single();
 
-    if (error) throw new Error(`Failed to add message: ${error.message}`);
-    return data as Message;
+      if (error) {
+        console.error('Supabase addMessage error:', error);
+        throw new Error(`Failed to add message: ${error.message}`);
+      }
+      
+      return data as Message;
+    } catch (error: any) {
+      console.error('addMessage error:', error);
+      throw error;
+    }
   }
 
   async getMessages(conversationId: string): Promise<Message[]> {
-    const { data, error } = await this.client
-      .from('messages')
-      .select('*')
-      .eq('conversation_id', conversationId)
-      .order('created_at', { ascending: true });
+    try {
+      const { data, error } = await this.client
+        .from('messages')
+        .select('*')
+        .eq('conversation_id', conversationId)
+        .order('created_at', { ascending: true })
+        .limit(100); // Limit to 100 messages
 
-    if (error) throw new Error(`Failed to get messages: ${error.message}`);
-    return data as Message[];
+      if (error) {
+        console.error('Supabase getMessages error:', error);
+        return [];
+      }
+      
+      return (data as Message[]) || [];
+    } catch (error: any) {
+      console.error('getMessages error:', error);
+      return [];
+    }
   }
 }
