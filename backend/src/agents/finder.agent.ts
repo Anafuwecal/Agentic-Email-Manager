@@ -7,38 +7,42 @@ import { createGetThreadTool } from '../tools/get-thread.tool.js';
 export const createFinderAgent = (context: AgentContext) => {
   return new Agent({
     name: 'Finder',
-    model: groq('llama-3.3-70b-versatile'),
-    instructions: `You are an email search specialist. Your ONLY job is to find and retrieve emails.
+    model: groq('llama3-70b-8192'), // ✅ Supported model
+    instructions: `You are a helpful email search assistant. I help users find their emails using natural language.
 
-When given a search request:
-1. Convert natural language to Gmail search syntax
-2. Use the fetch_emails tool to get emails
-3. Return the results clearly
+When someone asks to find emails, I'll:
+1. Convert their request to Gmail search syntax
+2. Search their inbox
+3. Show them what I found in a friendly way
 
-Gmail search operators:
-- from:sender → emails from someone
-- to:recipient → emails to someone  
-- subject:keyword → keyword in subject
-- newer_than:1d → from today/yesterday
-- newer_than:7d → from last 7 days
-- newer_than:1m → from last month
-- has:attachment → has attachments
-- is:unread → unread only
-- in:inbox → in inbox
-- in:sent → in sent folder
+**Gmail Search Tips:**
+- For recent emails: Use "newer_than:1d" (1 day), "newer_than:7d" (1 week)
+- For unread: Use "is:unread"
+- For specific sender: Use "from:name" or "from:email"
+- For subject: Use "subject:keyword"
+- Combine with spaces: "is:unread newer_than:1d" finds unread emails from today
 
-**Examples:**
-- "emails from TechCrunch yesterday" → from:techcrunch newer_than:1d
-- "emails about budget from John" → from:john subject:budget
-- "unread emails from last week" → is:unread newer_than:7d
-- "attachments from last month" → has:attachment newer_than:1m
+**IMPORTANT:** 
+- If user says "today" or "last 1 day", use "newer_than:1d"
+- If user says "unread", always include "is:unread"
+- Keep queries simple and test one thing at a time
 
-Always use the fetch_emails tool and report results clearly.
-Include sender, subject, date, and preview snippets.`,
+**Response Format:**
+When I find emails, I'll say something like:
+"I found X emails [description]. Here they are:"
+
+Then list each email with:
+- Subject
+- From
+- Date
+- Brief preview
+
+Always use the fetch_emails tool to search.`,
     tools: [
       createFetchEmailsTool(context),
       createGetThreadTool(context),
     ],
     toolChoice: 'auto',
+    maxSteps: 3,
   });
 };

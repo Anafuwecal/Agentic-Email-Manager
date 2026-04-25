@@ -4,6 +4,7 @@ import { cors } from 'hono/cors';
 import { logger } from 'hono/logger';
 import { google } from 'googleapis';
 import jwt from 'jsonwebtoken';
+import { EmailService } from './services/email.service.js';
 import { SupabaseService } from './services/supabase.service.js';
 import { AgentOrchestrator } from './agents/orchestrator.js';
 import { ConversationService } from './services/conversation.service.js';
@@ -38,6 +39,52 @@ app.get('/health', (c) => {
     agents: ['Manager', 'Finder', 'Summarizer', 'Composer'],
     timestamp: new Date().toISOString(),
   });
+});
+
+// Test Gmail endpoint (for debugging)
+app.get('/test/gmail', authMiddleware, async (c) => {
+  try {
+    const userId = c.get('userId');
+    const user = await supabaseService.getUserById(userId);
+    
+    if (!user.gmail_access_token) {
+      return c.json({ error: 'No Gmail token' }, 403);
+    }
+    
+    const emailService = new EmailService(user.gmail_access_token);
+    
+    // Test 1: Get recent emails (no filter)
+    const recentTest = await emailService.searchEmails('', 5);
+    
+    // Test 2: Get unread emails
+    const unreadTest = await emailService.searchEmails('is:unread', 5);
+    
+    // Test 3: Get emails from today
+    const todayTest = await emailService.searchEmails('newer_than:1d', 5);
+    
+    return c.json({
+      success: true,
+      tests: {
+        recent: {
+          count: recentTest.data?.length || 0,
+          success: recentTest.success,
+          error: recentTest.error,
+        },
+        unread: {
+          count: unreadTest.data?.length || 0,
+          success: unreadTest.success,
+          error: unreadTest.error,
+        },
+        today: {
+          count: todayTest.data?.length || 0,
+          success: todayTest.success,
+          error: todayTest.error,
+        },
+      },
+    });
+  } catch (error: any) {
+    return c.json({ error: error.message }, 500);
+  }
 });
 
 // Initiate Google OAuth

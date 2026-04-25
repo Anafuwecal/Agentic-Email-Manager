@@ -7,35 +7,38 @@ export const createFetchEmailsTool = (context: AgentContext) => {
   return tool({
     name: 'fetch_emails',
     description: `
-      Search and retrieve emails from Gmail using search queries.
+      Search Gmail inbox for emails.
       
-      Gmail search operators you can use:
-      - from:sender - emails from someone
-      - to:recipient - emails to someone
-      - subject:keyword - keyword in subject
-      - newer_than:1d - from today/yesterday
-      - newer_than:7d - from last 7 days
-      - newer_than:1m - from last month
-      - has:attachment - has attachments
-      - is:unread - unread emails only
-      - in:inbox - in inbox folder
-      - in:sent - in sent folder
+      Common search queries:
+      - "is:unread" - unread emails only
+      - "newer_than:1d" - emails from last 24 hours
+      - "newer_than:7d" - emails from last week
+      - "from:sender@email.com" - from specific sender
+      - "subject:keyword" - with keyword in subject
+      - "is:unread newer_than:1d" - unread emails from today
       
-      Examples:
-      - "from:techcrunch newer_than:1d" - emails from TechCrunch yesterday
-      - "from:john subject:budget" - emails from John about budget
-      - "is:unread newer_than:7d" - unread emails from last week
+      You can combine queries with spaces.
+      
+      If no specific query needed, use empty string "" to get recent emails.
     `,
     parameters: z.object({
-      query: z.string().describe('Gmail search query using search operators'),
-      maxResults: z.number().min(1).max(50).default(10).describe('Maximum number of emails to return (1-50)'),
+      query: z.string().describe('Gmail search query. Use "" for all recent emails, or specific queries like "is:unread newer_than:1d"'),
+      maxResults: z.number().min(1).max(50).default(10).describe('How many emails to return (1-50, default 10)'),
     }),
     execute: async ({ query, maxResults }) => {
       try {
+        console.log(`🔍 Searching Gmail with query: "${query}" (max ${maxResults} results)`);
+        
         const emailService = new EmailService(context.accessToken);
-        const result = await emailService.searchEmails(query, maxResults);
+        
+        // If empty query, get recent emails
+        const searchQuery = query.trim() || 'newer_than:7d';
+        console.log(`📧 Using search query: "${searchQuery}"`);
+        
+        const result = await emailService.searchEmails(searchQuery, maxResults);
 
         if (!result.success) {
+          console.error('❌ Gmail search failed:', result.error);
           return {
             success: false,
             error: result.error,
@@ -43,13 +46,16 @@ export const createFetchEmailsTool = (context: AgentContext) => {
         }
 
         if (!result.data || result.data.length === 0) {
+          console.log('⚠️ No emails found');
           return {
             success: true,
             emails: [],
             count: 0,
-            message: 'No emails found matching your search criteria.',
+            message: `I searched Gmail with "${searchQuery}" but didn't find any emails. Try:\n• Checking if you have emails matching that criteria\n• Using a broader search like "newer_than:7d"\n• Trying "is:unread" to see unread emails`,
           };
         }
+
+        console.log(`✅ Found ${result.data.length} emails`);
 
         return {
           success: true,
@@ -61,16 +67,17 @@ export const createFetchEmailsTool = (context: AgentContext) => {
             to: email.to,
             date: email.date,
             snippet: email.snippet,
-            body: email.body.substring(0, 500), // Limit body length for context
+            body: email.body.substring(0, 500),
             isRead: email.isRead,
           })),
           count: result.data.length,
-          message: result.message,
+          message: `Found ${result.data.length} email(s)`,
         };
       } catch (error: any) {
+        console.error('❌ fetch_emails tool error:', error);
         return {
           success: false,
-          error: `Tool execution failed: ${error.message}`,
+          error: `Gmail search failed: ${error.message}`,
         };
       }
     },

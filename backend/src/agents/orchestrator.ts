@@ -1,36 +1,55 @@
 import { AgentContext, Email } from '../types/index.js';
+import { createManagerAgent } from './manager.agent.js';
 import { createFinderAgent } from './finder.agent.js';
 import { createSummarizerAgent } from './summarizer.agent.js';
 import { createComposerAgent } from './composer.agent.js';
 import { ConversationService } from '../services/conversation.service.js';
 
 export class AgentOrchestrator {
+  private managerAgent: ReturnType<typeof createManagerAgent>;
   private conversationService: ConversationService;
   private currentConversationId: string | null = null;
 
   constructor() {
+    this.managerAgent = createManagerAgent();
     this.conversationService = new ConversationService();
   }
 
   async processMessage(userMessage: string, context: AgentContext) {
     try {
-      // Save to database in background (non-blocking)
+      // Save to database in background
       this.saveMessageToDatabase(context.userId, userMessage).catch(err => {
-        console.error('⚠️ Failed to save to database (non-critical):', err.message);
+        console.warn('Database save failed (non-critical):', err.message);
       });
 
-      // Direct intent classification
-      const intent = this.classifyIntent(userMessage);
-      console.log('Classified Intent:', intent);
+      // Get conversational response from manager
+      console.log('💬 User said:', userMessage);
+      
+      const managerResponse = await this.managerAgent.generateText({
+        messages: [
+          {
+            role: 'user',
+            content: userMessage,
+          }
+        ],
+      });
 
-      // Route to appropriate specialist
+      const managerReply = managerResponse.text;
+      console.log('🤖 Manager response:', managerReply);
+
+      // Classify what the user wants
+      const intent = this.classifyIntent(userMessage);
+      console.log('🎯 Intent:', intent);
+
+      // Route to specialists but keep conversational tone
       let finalResponse: string;
       let agentUsed: string;
       let data: any = null;
 
       switch (intent) {
         case 'FIND':
-          finalResponse = await this.handleFind(userMessage, context);
+          const findResult = await this.handleFind(userMessage, context);
+          finalResponse = findResult;
           agentUsed = 'Finder';
           break;
 
@@ -38,7 +57,7 @@ export class AgentOrchestrator {
           const summaryResult = await this.handleSummarize(userMessage, context);
           finalResponse = summaryResult.response;
           data = summaryResult.data;
-          agentUsed = 'Finder + Summarizer';
+          agentUsed = 'Summarizer';
           break;
 
         case 'COMPOSE':
@@ -48,13 +67,14 @@ export class AgentOrchestrator {
           break;
 
         default:
-          finalResponse = "I can help you with:\n\n• Finding emails: 'find emails from...'\n• Summarizing: 'summarize emails about...'\n• Composing: 'write an email to...'\n\nWhat would you like to do?";
-          agentUsed = 'System';
+          // Use manager's conversational response
+          finalResponse = managerReply;
+          agentUsed = 'Assistant';
       }
 
-      // Save agent response in background (non-blocking)
+      // Save response in background
       this.saveAgentResponseToDatabase(finalResponse, agentUsed, { intent, data }).catch(err => {
-        console.error('⚠️ Failed to save agent response (non-critical):', err.message);
+        console.warn('Database save failed (non-critical):', err.message);
       });
 
       return {
@@ -66,51 +86,53 @@ export class AgentOrchestrator {
         },
       };
     } catch (error: any) {
-      console.error('❌ Orchestrator error:', error);
+      console.error('❌ Error:', error.message);
+      
+      // User-friendly error messages
+      let errorMsg = "I'm having trouble right now. ";
+      
+      if (error.message.includes('API')) {
+        errorMsg += "The AI service is having issues. Please try again in a moment.";
+      } else if (error.message.includes('Gmail')) {
+        errorMsg += "I couldn't connect to Gmail. Make sure you're still logged in.";
+      } else {
+        errorMsg += "Something went wrong. Could you try rephrasing your request?";
+      }
+      
       return {
         success: false,
-        error: error.message,
+        error: errorMsg,
       };
     }
   }
 
-  // Background database saving methods (non-blocking)
   private async saveMessageToDatabase(userId: string, message: string) {
-    try {
-      if (!this.currentConversationId) {
-        const conversation = await this.conversationService.createConversation(userId, message);
-        this.currentConversationId = conversation.id;
-        console.log('💾 Conversation created:', conversation.id);
-      }
-
-      await this.conversationService.addUserMessage(this.currentConversationId, message);
-      console.log('💾 User message saved');
-    } catch (error: any) {
-      console.error('Database save error:', error.message);
-      throw error;
+    if (!this.currentConversationId) {
+      const conversation = await this.conversationService.createConversation(userId, message);
+      this.currentConversationId = conversation.id;
     }
+    await this.conversationService.addUserMessage(this.currentConversationId, message);
   }
 
   private async saveAgentResponseToDatabase(content: string, agentName: string, metadata: any) {
-    try {
-      if (this.currentConversationId) {
-        await this.conversationService.addAgentMessage(
-          this.currentConversationId,
-          content,
-          agentName,
-          metadata
-        );
-        console.log('💾 Agent response saved');
-      }
-    } catch (error: any) {
-      console.error('Database save error:', error.message);
-      throw error;
+    if (this.currentConversationId) {
+      await this.conversationService.addAgentMessage(
+        this.currentConversationId,
+        content,
+        agentName,
+        metadata
+      );
     }
   }
 
   private async handleFind(userMessage: string, context: AgentContext): Promise<string> {
-    console.log('🔍 Calling Finder agent...');
+  try {
+    console.log(' Finding emails...');
+    console.log('User message:', userMessage);
+    console.log('Context:', { userId: context.userId, email: context.userEmail });
+    
     const finderAgent = createFinderAgent(context);
+    
     const result = await finderAgent.generateText({
       messages: [
         {
@@ -119,74 +141,96 @@ export class AgentOrchestrator {
         }
       ],
     });
+    
+    console.log(' Finder result:', result.text);
     return result.text;
+  } catch (error: any) {
+    console.error(' Finder error:', error);
+    return "I tried to search your emails but ran into an issue. Could you try asking again? For example: 'Show me unread emails from today'";
   }
+}
 
   private async handleSummarize(
     userMessage: string,
     context: AgentContext
   ): Promise<{ response: string; data: Email[] }> {
-    console.log('📝 Handling summarize request...');
-    
-    const finderAgent = createFinderAgent(context);
-    const finderResult = await finderAgent.generateText({
-      messages: [
-        {
-          role: 'user',
-          content: userMessage,
-        }
-      ],
-    });
+    try {
+      console.log('📝 Getting emails to summarize...');
+      
+      const finderAgent = createFinderAgent(context);
+      const finderResult = await finderAgent.generateText({
+        messages: [
+          {
+            role: 'user',
+            content: userMessage,
+          }
+        ],
+      });
 
-    const emails = this.extractEmailsFromResponse(finderResult);
+      const emails = this.extractEmailsFromResponse(finderResult);
 
-    if (!emails || emails.length === 0) {
+      if (!emails || emails.length === 0) {
+        return {
+          response: "I didn't find any emails to summarize. Try asking for 'unread emails from the last week' or 'recent emails'.",
+          data: [],
+        };
+      }
+
+      console.log(`✅ Found ${emails.length} emails, creating summary...`);
+
+      const summarizerAgent = createSummarizerAgent();
+      
+      const emailsText = emails
+        .map((email, i) => 
+          `Email ${i + 1}:\nSubject: ${email.subject}\nFrom: ${email.from}\nDate: ${email.date}\nContent: ${email.body}\n---`
+        )
+        .join('\n\n');
+
+      const summaryResult = await summarizerAgent.generateText({
+        messages: [
+          {
+            role: 'user',
+            content: `Please summarize these ${emails.length} emails:\n\n${emailsText}`,
+          }
+        ],
+      });
+
       return {
-        response: 'No emails found to summarize.',
+        response: summaryResult.text,
+        data: emails,
+      };
+    } catch (error: any) {
+      console.error('Summarize error:', error);
+      return {
+        response: "I had trouble summarizing those emails. Could you try asking for a specific time range? Like 'summarize emails from yesterday'",
         data: [],
       };
     }
-
-    const summarizerAgent = createSummarizerAgent();
-    
-    const emailsText = emails
-      .map((email, i) => 
-        `Email ${i + 1}:\nSubject: ${email.subject}\nFrom: ${email.from}\nDate: ${email.date}\nContent: ${email.body}\n---`
-      )
-      .join('\n\n');
-
-    const summaryResult = await summarizerAgent.generateText({
-      messages: [
-        {
-          role: 'user',
-          content: `Please summarize these ${emails.length} emails:\n\n${emailsText}`,
-        }
-      ],
-    });
-
-    return {
-      response: summaryResult.text,
-      data: emails,
-    };
   }
 
   private async handleCompose(userMessage: string, context: AgentContext): Promise<string> {
-    console.log('✍️ Calling Composer agent...');
-    const composerAgent = createComposerAgent(context);
-    const result = await composerAgent.generateText({
-      messages: [
-        {
-          role: 'user',
-          content: userMessage,
-        }
-      ],
-    });
-    return result.text;
+    try {
+      console.log('✍️ Composing email...');
+      const composerAgent = createComposerAgent(context);
+      
+      const result = await composerAgent.generateText({
+        messages: [
+          {
+            role: 'user',
+            content: userMessage,
+          }
+        ],
+      });
+      
+      return result.text;
+    } catch (error: any) {
+      console.error('Composer error:', error);
+      return "I had trouble drafting that email. Could you tell me who you want to email and what you'd like to say?";
+    }
   }
 
   private extractEmailsFromResponse(result: any): Email[] {
     const emails: Email[] = [];
-
     if (result.toolCalls && result.toolCalls.length > 0) {
       for (const toolCall of result.toolCalls) {
         if (toolCall.toolName === 'fetch_emails' && toolCall.result?.emails) {
@@ -194,58 +238,56 @@ export class AgentOrchestrator {
         }
       }
     }
-
     return emails;
   }
 
   private classifyIntent(userMessage: string): string {
-    const message = userMessage.toLowerCase();
+  const msg = userMessage.toLowerCase();
 
-    // SUMMARIZE
-    if (
-      message.includes('summarize') ||
-      message.includes('summary') ||
-      message.includes('what did') ||
-      message.includes('tell me about') ||
-      message.includes('digest')
-    ) {
-      return 'SUMMARIZE';
-    }
-
-    // COMPOSE
-    if (
-      message.includes('compose') ||
-      message.includes('write') ||
-      message.includes('draft') ||
-      message.includes('create email')
-    ) {
-      return 'COMPOSE';
-    }
-
-    // SEND
-    if (
-      message.includes('send email') ||
-      message.includes('send message') ||
-      (message.includes('send') && message.includes('to'))
-    ) {
-      return 'SEND';
-    }
-
-    // FIND
-    if (
-      message.includes('find') ||
-      message.includes('search') ||
-      message.includes('look for') ||
-      message.includes('show me') ||
-      message.includes('get') ||
-      message.includes('unread')
-    ) {
-      return 'FIND';
-    }
-
-    return 'OTHER';
+  // COMPOSE - More comprehensive detection
+  if (
+    msg.includes('write email') ||
+    msg.includes('compose email') ||
+    msg.includes('draft email') ||
+    msg.includes('send email') ||
+    msg.includes('send an email') ||
+    msg.includes('email to') ||
+    msg.includes('send to') ||
+    msg.includes('@') || // Email address detected
+    (msg.includes('write') && (msg.includes('email') || msg.includes('message'))) ||
+    (msg.includes('send') && (msg.includes('thank') || msg.includes('reply') || msg.includes('message')))
+  ) {
+    return 'COMPOSE';
   }
 
+  // SUMMARIZE
+  if (
+    msg.includes('summarize') ||
+    msg.includes('summary') ||
+    msg.includes('digest') ||
+    msg.includes('what did') ||
+    msg.includes('what have') ||
+    msg.includes('tell me about')
+  ) {
+    return 'SUMMARIZE';
+  }
+
+  // FIND
+  if (
+    msg.includes('find') ||
+    msg.includes('search') ||
+    msg.includes('show') ||
+    msg.includes('get') ||
+    msg.includes('unread') ||
+    msg.includes('emails from') ||
+    msg.includes('haven\'t opened') ||
+    msg.includes('unopened')
+  ) {
+    return 'FIND';
+  }
+
+  return 'OTHER';
+}
   resetConversation() {
     this.currentConversationId = null;
   }
